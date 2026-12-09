@@ -1,0 +1,31 @@
+name: Report a package
+description: Report a Community package that is harmful, broken or breaks the rules.
+title: "Report: "
+labels: [report]
+body:
+  - type: input
+    id: package
+    attributes:
+      label: Package
+      description: The package id, as Community shows it. Report… fills this in.
+    validations:
+      required: true
+  - type: dropdown
+    id: reason
+    attributes:
+      label: Reason
+      options:
+        - Harmful or malicious behavior
+        - Doesn't work or crashes
+        - Misleading description or name
+        - Licence problem
+        - Something else
+    validations:
+      required: true
+  - type: textarea
+    id: details
+    attributes:
+      label: What happened
+      description: What did the package do, and what did you expect? Don't include passwords or other secrets.
+    validations:
+      required: true

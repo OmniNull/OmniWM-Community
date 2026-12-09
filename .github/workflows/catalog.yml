@@ -1,0 +1,297 @@
+name: Catalog
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: catalog
+  cancel-in-progress: false
+
+env:
+  OMNIWM_REPOSITORY: OmniNull/OmniWM
+  OMNIWM_COMMIT: "0000000000000000000000000000000000000000"
+  CATALOG_TOPIC: omniwm-package
+  CATALOG_BRANCH: main
+  PROGRAMS_MIN_OMNIWM: ""
+
+permissions:
+  contents: read
+
+jobs:
+  tool:
+    name: Catalog tool
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: ${{ env.OMNIWM_REPOSITORY }}
+          ref: ${{ env.OMNIWM_COMMIT }}
+          persist-credentials: false
+      - uses: ./.github/actions/setup-swift
+        id: swift
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        id: tool-cache
+        with:
+          path: .build-catalog/omniwm-catalog
+          key: omniwm-catalog-${{ runner.arch }}-${{ env.OMNIWM_COMMIT }}-${{ hashFiles('.swift-version') }}-${{ steps.swift.outputs.build-environment }}
+      - uses: ./.github/actions/setup-lix
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          make-target: setup
+      - name: Build the catalog tool
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          swift build -c release --product omniwm-catalog --scratch-path .build-catalog/scratch
+          cp .build-catalog/scratch/release/omniwm-catalog .build-catalog/omniwm-catalog
+      - uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9
+        if: steps.tool-cache.outputs.cache-hit != 'true'
+        with:
+          path: .build-catalog/omniwm-catalog
+          key: omniwm-catalog-${{ runner.arch }}-${{ env.OMNIWM_COMMIT }}-${{ hashFiles('.swift-version') }}-${{ steps.swift.outputs.build-environment }}
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: omniwm-catalog
+          path: .build-catalog/omniwm-catalog
+          retention-days: 1
+
+  discover:
+    name: Discover packages
+    needs: tool
+    runs-on: xcode-27
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CATALOG_BRANCH }}
+          path: catalog
+          persist-credentials: false
+      - name: Read the published catalog
+        run: |
+          set -euo pipefail
+          mkdir previous
+          status=0
+          git ls-remote --exit-code "https://github.com/$GITHUB_REPOSITORY.git" refs/heads/index >/dev/null || status=$?
+          case "$status" in
+            0)
+              git clone --quiet --depth 1 --branch index "https://github.com/$GITHUB_REPOSITORY.git" previous
+              base="$(git -C previous rev-parse HEAD)"
+              rm -rf previous/.git
+              ;;
+            2) base=none ;;
+            *) echo "::error::Couldn't read the index branch"; exit 1 ;;
+          esac
+          echo "BASE_INDEX_REF=$base" >> "$GITHUB_ENV"
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: omniwm-catalog
+          path: tool
+      - name: Discover
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x tool/omniwm-catalog
+          floor=()
+          [ -z "$PROGRAMS_MIN_OMNIWM" ] || floor=(--programs-min-omniwm "$PROGRAMS_MIN_OMNIWM")
+          tool/omniwm-catalog discover --topic "$CATALOG_TOPIC" --previous previous \
+            --removed catalog/removed.luau --out out ${floor[@]+"${floor[@]}"}
+          printf '%s %s\n' "$BASE_INDEX_REF" "$(shasum -a 256 catalog/removed.luau | cut -d ' ' -f 1)" > out/binding
+          cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: catalog-out
+          path: out
+          retention-days: 1
+
+  publish:
+    name: Publish
+    needs: [tool, discover]
+    if: always() && needs.tool.result == 'success'
+    runs-on: xcode-27
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      DISCOVERY: ${{ needs.discover.result }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          ref: ${{ env.CATALOG_BRANCH }}
+          path: catalog
+          persist-credentials: false
+      - name: Check out the index branch
+        run: |
+          set -euo pipefail
+          git clone --quiet "https://x-access-token:${GH_TOKEN}@github.com/$GITHUB_REPOSITORY.git" index
+          git -C index config user.name "github-actions[bot]"
+          git -C index config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git -C index rev-parse --verify --quiet refs/remotes/origin/index >/dev/null; then
+            git -C index checkout --quiet -B index origin/index
+            echo "INDEX_HEAD=$(git -C index rev-parse HEAD)" >> "$GITHUB_ENV"
+          else
+            git -C index checkout --quiet --orphan index
+            git -C index rm -rf --quiet --ignore-unmatch .
+            echo "INDEX_HEAD=none" >> "$GITHUB_ENV"
+          fi
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: omniwm-catalog
+          path: tool
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: needs.discover.result == 'success'
+        with:
+          name: catalog-out
+          path: out
+      - name: Choose what to publish
+        run: |
+          set -euo pipefail
+          chmod +x tool/omniwm-catalog
+          removed="$(shasum -a 256 catalog/removed.luau | cut -d ' ' -f 1)"
+          binding="$(cat out/binding 2>/dev/null || true)"
+          if [ "$DISCOVERY" != success ] || [ -f index/pending.json ] || [ "$binding" != "$INDEX_HEAD $removed" ]; then
+            echo "::notice::Publishing from the index branch with the current blocklist; fresh discovery waits for the next run"
+            rm -rf out
+            snapshot="$(mktemp -d)"
+            cp -R index/. "$snapshot"
+            rm -rf "$snapshot/.git"
+            tool/omniwm-catalog recover --previous "$snapshot" --removed catalog/removed.luau --out out
+            cat out/summary.md >> "$GITHUB_STEP_SUMMARY"
+          fi
+          echo "RELEASES=$(jq '.releases | length' out/publish.json)" >> "$GITHUB_ENV"
+      - name: Apply removals
+        if: env.RELEASES != '0'
+        run: |
+          set -euo pipefail
+          snapshot="$(mktemp -d)"
+          cp -R index/. "$snapshot"
+          rm -rf "$snapshot/.git"
+          overlay="$(mktemp -d)/out"
+          tool/omniwm-catalog recover --previous "$snapshot" --removed catalog/removed.luau --out "$overlay"
+          cp "$overlay/index.json" index/
+          git -C index add index.json
+          if git -C index diff --cached --quiet; then exit 0; fi
+          git -C index commit --quiet -m "Apply catalog removals"
+          git -C index push --quiet origin HEAD:index
+      - name: Upload and check drafts
+        if: env.RELEASES != '0'
+        run: |
+          set -euo pipefail
+          fresh="$(jq '[.releases[] | select(.draftID == null)] | length' out/publish.json)"
+          if [ "$fresh" -eq 0 ]; then exit 0; fi
+          drafts="$(mktemp)"
+          gh api "repos/$GITHUB_REPOSITORY/releases?per_page=100" --paginate \
+            --jq '.[] | select(.draft)' | jq -s '.' > "$drafts"
+          plan="$(mktemp)"
+          cp out/publish.json "$plan"
+          for row in $(seq 0 $((RELEASES - 1))); do
+            release="$(jq -c ".releases[$row]" "$plan")"
+            [ "$(jq -r '.draftID // empty' <<<"$release")" = "" ] || continue
+            tag="$(jq -r .tag <<<"$release")"
+            file="$(jq -r .file <<<"$release")"
+            size="$(jq -r .size <<<"$release")"
+            sha="$(jq -r .sha256 <<<"$release")"
+            published="$(curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+              -H "Authorization: Bearer $GH_TOKEN" -H "Accept: application/vnd.github+json" \
+              "https://api.github.com/repos/$GITHUB_REPOSITORY/releases/tags/$tag")"
+            case "$published" in
+              404) ;;
+              200) echo "::error::$tag is already published but has no pending record"; exit 1 ;;
+              *) echo "::error::Couldn't check $tag (HTTP $published)"; exit 1 ;;
+            esac
+            [ -f "out/assets/$file" ] || { echo "::error::$file is missing from the discovery output"; exit 1; }
+            draft="$(jq -r --arg tag "$tag" 'first(.[] | select(.tag_name == $tag) | .id) // empty' "$drafts")"
+            if [ -z "$draft" ]; then
+              draft="$(gh api -X POST "repos/$GITHUB_REPOSITORY/releases" -f tag_name="$tag" \
+                -f target_commitish="$GITHUB_SHA" -f name="$tag" -F draft=true --jq .id)"
+              assets='[]'
+            else
+              assets="$(jq -c --argjson id "$draft" 'first(.[] | select(.id == $id)) | .assets' "$drafts")"
+            fi
+            reusable="$(jq --arg file "$file" --argjson size "$size" --arg digest "sha256:$sha" \
+              'length == 1 and .[0].name == $file and .[0].size == $size and .[0].digest == $digest' <<<"$assets")"
+            if [ "$reusable" != true ]; then
+              for stale in $(jq -r '.[].id' <<<"$assets"); do
+                gh api -X DELETE "repos/$GITHUB_REPOSITORY/releases/assets/$stale"
+              done
+              asset="$(gh api -X POST "https://uploads.github.com/repos/$GITHUB_REPOSITORY/releases/$draft/assets?name=$file" \
+                -H "Content-Type: application/octet-stream" --input "out/assets/$file" --jq .id)"
+              check="$(mktemp)"
+              gh api -H "Accept: application/octet-stream" "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$check"
+              [ "$(stat -f %z "$check")" = "$size" ] || { echo "::error::$file has the wrong size in its draft"; exit 1; }
+              [ "$(shasum -a 256 "$check" | cut -d ' ' -f 1)" = "$sha" ] || { echo "::error::$file has the wrong bytes in its draft"; exit 1; }
+            fi
+            jq --argjson row "$row" --argjson id "$draft" '.releases[$row].draftID = $id' "$plan" > "$plan.next"
+            mv "$plan.next" "$plan"
+          done
+          cp "$plan" index/pending.json
+      - name: Record pending releases
+        if: env.RELEASES != '0'
+        run: |
+          set -euo pipefail
+          git -C index add pending.json
+          if git -C index diff --cached --quiet; then exit 0; fi
+          git -C index commit --quiet -m "Record pending catalog releases"
+          git -C index push --quiet origin HEAD:index
+      - name: Publish and verify
+        if: env.RELEASES != '0'
+        run: |
+          set -euo pipefail
+          proofs="$(mktemp)"
+          echo '[]' > "$proofs"
+          for row in $(seq 0 $((RELEASES - 1))); do
+            release="$(jq -c ".releases[$row]" index/pending.json)"
+            tag="$(jq -r .tag <<<"$release")"
+            file="$(jq -r .file <<<"$release")"
+            url="$(jq -r .url <<<"$release")"
+            draft="$(jq -r .draftID <<<"$release")"
+            state="$(gh api "repos/$GITHUB_REPOSITORY/releases/$draft")"
+            if [ "$(jq -r .draft <<<"$state")" = "true" ]; then
+              state="$(gh api -X PATCH "repos/$GITHUB_REPOSITORY/releases/$draft" -F draft=false)"
+            fi
+            [ "$(jq -r .tag_name <<<"$state")" = "$tag" ] || { echo "::error::Release $draft isn't $tag"; exit 1; }
+            immutable="$(jq -r '.immutable // false' <<<"$state")"
+            digest="$(jq -r --arg file "$file" '.assets[] | select(.name == $file) | .digest // empty' <<<"$state")"
+            download="$(mktemp)"
+            curl --fail --silent --show-error --location --output "$download" "$url"
+            size="$(stat -f %z "$download")"
+            sha="$(shasum -a 256 "$download" | cut -d ' ' -f 1)"
+            [ "$digest" = "sha256:$sha" ] || { echo "::error::$file doesn't match GitHub's digest"; exit 1; }
+            jq --arg tag "$tag" --argjson id "$draft" --argjson size "$size" --arg sha "$sha" \
+              --argjson immutable "$immutable" '. + [{tag: $tag, draftID: $id, size: $size, sha256: $sha, immutable: $immutable}]' \
+              "$proofs" > "$proofs.next"
+            mv "$proofs.next" "$proofs"
+          done
+          snapshot="$(mktemp -d)"
+          cp -R index/. "$snapshot"
+          rm -rf "$snapshot/.git"
+          final="$(mktemp -d)/out"
+          tool/omniwm-catalog recover --previous "$snapshot" --removed catalog/removed.luau --out "$final" --verified "$proofs"
+          cp "$final/index.json" "$final/ledger.json" index/
+          if [ -f "$final/crawl.json" ]; then cp "$final/crawl.json" index/; fi
+          git -C index rm --quiet pending.json
+          git -C index add index.json ledger.json
+          if [ -f index/crawl.json ]; then git -C index add crawl.json; fi
+          git -C index commit --quiet -m "Update the catalog"
+          git -C index push --quiet origin HEAD:index
+      - name: Update the index
+        if: env.RELEASES == '0'
+        run: |
+          set -euo pipefail
+          fresh="$(mktemp -d)"
+          cp out/index.json out/ledger.json "$fresh/"
+          if [ -f out/crawl.json ]; then cp out/crawl.json "$fresh/"; fi
+          final="$(mktemp -d)/out"
+          tool/omniwm-catalog recover --previous "$fresh" --removed catalog/removed.luau --out "$final"
+          cp "$final/index.json" "$final/ledger.json" index/
+          if [ -f "$final/crawl.json" ]; then cp "$final/crawl.json" index/; fi
+          git -C index add index.json ledger.json
+          if [ -f index/crawl.json ]; then git -C index add crawl.json; fi
+          if git -C index diff --cached --quiet; then exit 0; fi
+          git -C index commit --quiet -m "Update the catalog"
+          git -C index push --quiet origin HEAD:index
