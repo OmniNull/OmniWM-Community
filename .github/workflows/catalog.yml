@@ -14,7 +14,7 @@ env:
   OMNIWM_COMMIT: "dc6df260ce15b498bdbbf541b566a4158c55d72e"
   CATALOG_TOPIC: omniwm-package
   CATALOG_BRANCH: main
-  PROGRAMS_MIN_OMNIWM: ""
+  PROGRAMS_MIN_OMNIWM: "0.9.5"
 
 permissions:
   contents: read
