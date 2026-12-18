@@ -4,11 +4,6 @@ on:
   schedule:
     - cron: "17 * * * *"
   workflow_dispatch:
-    inputs:
-      github_runner:
-        description: Use GitHub-hosted runners for this run
-        type: boolean
-        default: false
 
 concurrency:
   group: catalog
@@ -27,7 +22,7 @@ permissions:
 jobs:
   tool:
     name: Catalog tool
-    runs-on: &catalog-runner ${{ inputs.github_runner && 'xcode-27' || 'blacksmith-6vcpu-macos-27' }}
+    runs-on: blacksmith-6vcpu-macos-27
     permissions:
       contents: read
     steps:
@@ -67,7 +62,7 @@ jobs:
   discover:
     name: Discover packages
     needs: tool
-    runs-on: *catalog-runner
+    runs-on: blacksmith-6vcpu-macos-27
     permissions:
       contents: read
     steps:
@@ -118,7 +113,7 @@ jobs:
     name: Publish
     needs: [tool, discover]
     if: always() && needs.tool.result == 'success'
-    runs-on: *catalog-runner
+    runs-on: blacksmith-6vcpu-macos-27
     permissions:
       contents: write
     env:
