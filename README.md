@@ -22,7 +22,9 @@ Use **Report…** on the package in Community, or [open a report](../../issues/n
 
 ## How the catalog is built
 
-The workflow in `.github/workflows/catalog.yml` runs every hour and can also be run by hand. It works in two jobs:
+The [Cloudflare Worker](scheduler/worker.mjs) requests a [Catalog run](../../actions/workflows/catalog.yml) at seven minutes past each UTC hour. Maintainers can also start a run by hand. The Worker skips a dispatch if a run is still active or a run started in the same hour and succeeded.
+
+Blacksmith prepares the pinned catalog tool, then runs the discovery and publishing jobs.
 
 1. **Discover**, with read-only access:
    - searches public repositories tagged `omniwm-package`;
@@ -45,6 +47,20 @@ The `index` branch holds:
 The workflow pins the OmniWM commit that builds the catalog tool, so packages are checked with the same manifest reader OmniWM uses. The tool is built once per pin and runner image and then cached; OmniWM itself is never built here.
 
 `PROGRAMS_MIN_OMNIWM` in the workflow stays empty until an OmniWM release that runs package programs is public. Until it's set, packages with programs are skipped. Once set, it's the lowest OmniWM version those packages list.
+
+## Maintaining the hourly schedule
+
+The Worker has one [Cron Trigger](scheduler/wrangler.json) and no public endpoint. The private OmniWM Community Clock GitHub App is installed only on this repository with Actions read and write access. Store `APP_CLIENT_ID`, `APP_INSTALLATION_ID` and `APP_KEY_PKCS8` (base64 of the PKCS#8 DER private key) as Worker secrets. Keep credentials out of the repository.
+
+From `scheduler/`, run the tests locally with intercepted GitHub requests and check the deployment bundle.
+
+```sh
+npm install --no-save --no-package-lock miniflare@5.20261216.0 wrangler@4.176.0
+node --test worker.test.mjs
+npx wrangler deploy --dry-run
+```
+
+After reviewing the changes, use `npx wrangler deploy` from the same directory to update the Worker. Pushing to GitHub alone does not deploy it. Match the Worker log’s `dispatched` ID to a run by `omniwm-community-clock[bot]` and check the published `index.json` timestamp. If a request times out, check the run list before starting another one.
 
 ## Checking the publish job
 

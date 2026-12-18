@@ -1,0 +1,6 @@
+.dev.vars*
+.env*
+.wrangler/
+*.pem
+node_modules/
+secrets.json
