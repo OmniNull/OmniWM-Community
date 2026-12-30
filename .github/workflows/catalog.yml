@@ -9,7 +9,7 @@ concurrency:
 
 env:
   OMNIWM_REPOSITORY: OmniNull/OmniWM
-  OMNIWM_COMMIT: "dc6df260ce15b498bdbbf541b566a4158c55d72e"
+  OMNIWM_COMMIT: "1f8ddca99731868758e6ab62a1f1406d327d3c1d"
   CATALOG_TOPIC: omniwm-package
   CATALOG_BRANCH: main
   PROGRAMS_MIN_OMNIWM: "0.9.5"
