@@ -9,10 +9,11 @@ concurrency:
 
 env:
   OMNIWM_REPOSITORY: OmniNull/OmniWM
-  OMNIWM_COMMIT: "4453684b9dc88310016420b61ef58536b3198efc"
+  OMNIWM_COMMIT: "0c09f87bacf23876e0660bc3d8027f38c74313c5"
   CATALOG_TOPIC: omniwm-package
   CATALOG_BRANCH: main
   PROGRAMS_MIN_OMNIWM: "0.9.5"
+  SPONSORS_ACCOUNT: BarutSRB
 
 permissions:
   contents: read
@@ -63,6 +64,8 @@ jobs:
     runs-on: blacksmith-6vcpu-macos-27
     permissions:
       contents: read
+    outputs:
+      sponsors: ${{ steps.sponsors.outcome }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -89,6 +92,23 @@ jobs:
         with:
           name: omniwm-catalog
           path: tool
+      - name: Read the sponsors
+        id: sponsors
+        continue-on-error: true
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          chmod +x tool/omniwm-catalog
+          tool/omniwm-catalog sponsors --account "$SPONSORS_ACCOUNT" --previous previous --out sponsors \
+            | tee -a "$GITHUB_STEP_SUMMARY"
+          shasum -a 256 previous/sponsors.json | cut -d ' ' -f 1 > sponsors/base
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: steps.sponsors.outcome == 'success'
+        with:
+          name: sponsors
+          path: sponsors
+          retention-days: 1
       - name: Discover
         env:
           GITHUB_TOKEN: ${{ github.token }}
@@ -293,3 +313,26 @@ jobs:
           if git -C index diff --cached --quiet; then exit 0; fi
           git -C index commit --quiet -m "Update the catalog"
           git -C index push --quiet origin HEAD:index
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        if: ${{ !cancelled() && needs.discover.outputs.sponsors == 'success' }}
+        with:
+          name: sponsors
+          path: sponsors
+      - name: Update the sponsors
+        if: ${{ !cancelled() && needs.discover.outputs.sponsors == 'success' }}
+        run: |
+          set -euo pipefail
+          if [ "$(shasum -a 256 index/sponsors.json | cut -d ' ' -f 1)" != "$(cat sponsors/base)" ]; then
+            echo "::notice::sponsors.json was edited during this run; the next run continues from there"
+            exit 0
+          fi
+          cp sponsors/sponsors.json sponsors/sponsors.jpg index/
+          git -C index add sponsors.json sponsors.jpg
+          if git -C index diff --cached --quiet -- sponsors.json sponsors.jpg; then exit 0; fi
+          git -C index commit --quiet -m "Update the sponsors" -- sponsors.json sponsors.jpg
+          git -C index push --quiet origin HEAD:index
+      - name: Report the sponsors
+        if: ${{ !cancelled() && needs.discover.outputs.sponsors == 'failure' }}
+        run: |
+          echo "::error::The sponsor list couldn't be read. The published one stays as it is."
+          exit 1

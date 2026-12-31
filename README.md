@@ -43,6 +43,9 @@ The `index` branch holds:
 | `ledger.json` | The permanent record of published versions. |
 | `crawl.json` | Where a crawl that hit GitHub's limits resumes. |
 | `pending.json` | A publish in progress. |
+| `sponsors.json`, `sponsors.jpg` | The people who sponsor OmniWM, in the order they joined, and their pictures. |
+
+Each run also reads OmniWM's [public Sponsors page](https://github.com/sponsors/BarutSRB) and adds new sponsors to that list. Somebody who makes their sponsorship private keeps the place, without name and picture. If the page can't be read, the list stays as it is and the run reports it. To correct a name or the order, edit `sponsors.json` and raise its `revision` by one: OmniWM and the website only take a higher revision, and the next run continues from there.
 
 The workflow pins the OmniWM commit that builds the catalog tool, so packages are checked with the same manifest reader OmniWM uses. The tool is built once per pin and runner image and then cached; OmniWM itself is never built here.
 
