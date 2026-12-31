@@ -1,8 +1,8 @@
 {
-  "faces" : "a5723ab32aa0931c25d7a7d7260a05cb5d735ca107b67d24e9691c67ef3138da",
+  "faces" : "c53f595140ea9ac5e529617e729d468384bfd84440c20260a240376aaf028045",
   "format" : 1,
   "hidden" : 1,
-  "revision" : 3,
+  "revision" : 4,
   "sponsors" : [
     {
       "face" : {
@@ -234,7 +234,7 @@
     {
       "face" : {
         "cell" : 25,
-        "source" : "da9d0da8fdcbc028a8b27c9e8f8dacb8e3bbd522ca9ac497faf07ca408dc8f7b"
+        "source" : "462d0bec595bb62911902b033cf5b1c83df7956eb28aa8b8d8ca8c904ecca808"
       },
       "id" : 123692,
       "login" : "pshomov",
